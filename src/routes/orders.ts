@@ -330,9 +330,16 @@ router.post("/tickets/:ticketId/use", async (req: Request, res: Response) => {
       });
 
       if (remainingTickets === 0) {
+        const currentOrder = await tx.order.findUnique({
+          where: { id: ticket.orderId },
+        });
+        const newStatus =
+          currentOrder?.status === "PARTIAL_REFUNDED"
+            ? "PARTIAL_REFUNDED"
+            : "USED";
         await tx.order.update({
           where: { id: ticket.orderId },
-          data: { status: "USED", usedAt: new Date() },
+          data: { status: newStatus, usedAt: new Date() },
         });
       }
 

@@ -30,7 +30,9 @@ router.get("/overview", async (req: Request, res: Response) => {
       prisma.order.count({
         where: { ...where, status: { in: ["PAID", "ISSUED", "USED"] } },
       }),
-      prisma.order.count({ where: { ...where, status: "REFUNDED" } }),
+      prisma.order.count({
+        where: { ...where, status: { in: ["REFUNDED", "PARTIAL_REFUNDED"] } },
+      }),
       prisma.product.count(),
       prisma.product.count({ where: { status: "ON_SALE" } }),
     ]);
@@ -85,10 +87,12 @@ router.get("/products", async (req: Request, res: Response) => {
     for (const product of products) {
       const productOrders = orders.filter((o) => o.productId === product.id);
       const paidOrders = productOrders.filter((o) =>
-        ["PAID", "ISSUED", "USED", "REFUNDED"].includes(o.status),
+        ["PAID", "ISSUED", "USED", "REFUNDED", "PARTIAL_REFUNDED"].includes(
+          o.status,
+        ),
       );
       const refundedOrders = productOrders.filter(
-        (o) => o.status === "REFUNDED",
+        (o) => o.status === "REFUNDED" || o.status === "PARTIAL_REFUNDED",
       );
       const usedOrders = productOrders.filter((o) => o.status === "USED");
 
@@ -245,9 +249,13 @@ router.get("/routes", async (req: Request, res: Response) => {
         routeProducts.some((p) => p.id === o.productId),
       );
       const paidOrders = routeOrders.filter((o) =>
-        ["PAID", "ISSUED", "USED", "REFUNDED"].includes(o.status),
+        ["PAID", "ISSUED", "USED", "REFUNDED", "PARTIAL_REFUNDED"].includes(
+          o.status,
+        ),
       );
-      const refundedOrders = routeOrders.filter((o) => o.status === "REFUNDED");
+      const refundedOrders = routeOrders.filter(
+        (o) => o.status === "REFUNDED" || o.status === "PARTIAL_REFUNDED",
+      );
 
       const totalSold = routeProducts.reduce((sum, p) => sum + p.soldCount, 0);
       const totalStock = routeProducts.reduce(
@@ -318,7 +326,9 @@ router.get("/sales-trend", async (req: Request, res: Response) => {
     }
 
     const where: any = {
-      status: { in: ["PAID", "ISSUED", "USED", "REFUNDED"] },
+      status: {
+        in: ["PAID", "ISSUED", "USED", "REFUNDED", "PARTIAL_REFUNDED"],
+      },
     };
     if (productId) where.productId = productId;
     if (routeId) where.product = { routeId };
@@ -340,7 +350,7 @@ router.get("/sales-trend", async (req: Request, res: Response) => {
       const orderCount = dayOrders.length;
       const revenue = dayOrders.reduce((sum, o) => sum + o.totalAmount, 0);
       const refundCount = dayOrders.filter(
-        (o) => o.status === "REFUNDED",
+        (o) => o.status === "REFUNDED" || o.status === "PARTIAL_REFUNDED",
       ).length;
 
       return {
