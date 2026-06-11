@@ -110,6 +110,7 @@ model Product {
   name           String
   code           String  @unique
   type           String
+  groupCode      String?
   description    String?
   price          Float
   originalPrice  Float
@@ -120,6 +121,7 @@ model Product {
   saleStartDate  DateTime?
   saleEndDate    DateTime?
   travelDate     DateTime?
+  maxRebookCount Int     @default(2)
   refundRuleType String  @default("FULL_REFUND")
   refundRuleDesc String?
   coverImage     String?
@@ -131,7 +133,10 @@ model Product {
   serviceItems  ProductServiceItem[]
   souvenirItems ProductSouvenirItem[]
 
-  orders Order[]
+  orders        Order[]
+  orderTickets  OrderTicket[]
+  rebookRecordsFrom RebookRecord[] @relation("FromProduct")
+  rebookRecordsTo   RebookRecord[] @relation("ToProduct")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -139,6 +144,7 @@ model Product {
   @@index([routeId])
   @@index([status])
   @@index([type])
+  @@index([groupCode])
 }
 
 model ProductScenicItem {
@@ -202,6 +208,7 @@ model Order {
   product Product @relation(fields: [productId], references: [id])
 
   tickets OrderTicket[]
+  rebookRecords RebookRecord[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -214,20 +221,26 @@ model Order {
 model OrderTicket {
   id             String  @id @default(uuid())
   orderId        String
+  productId      String?
   scenicSpotId   String
   scenicSpotName String
   ticketCode     String  @unique
   status         String  @default("UNUSED")
   usedAt         DateTime?
+  rebookCount    Int     @default(0)
 
   order      Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product    Product?   @relation(fields: [productId], references: [id])
   scenicSpot ScenicSpot @relation(fields: [scenicSpotId], references: [id])
+
+  rebookRecords RebookRecord[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([orderId])
   @@index([status])
+  @@index([productId])
 }
 
 model StockLock {
@@ -242,4 +255,33 @@ model StockLock {
   @@index([productId])
   @@index([orderId])
   @@index([expiresAt])
+}
+
+model RebookRecord {
+  id                String   @id @default(uuid())
+  orderId           String
+  orderTicketId     String
+  fromProductId     String
+  toProductId       String
+  fromProductName   String
+  toProductName     String
+  fromTravelDate    DateTime?
+  toTravelDate      DateTime?
+  scenicSpotId      String
+  scenicSpotName    String
+  rebookSequence    Int
+  reason            String?
+  operator          String?
+
+  order         Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderTicket   OrderTicket  @relation(fields: [orderTicketId], references: [id], onDelete: Cascade)
+  fromProduct   Product      @relation("FromProduct", fields: [fromProductId], references: [id])
+  toProduct     Product      @relation("ToProduct", fields: [toProductId], references: [id])
+
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+  @@index([orderTicketId])
+  @@index([fromProductId])
+  @@index([toProductId])
 }

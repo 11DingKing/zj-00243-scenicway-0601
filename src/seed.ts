@@ -210,6 +210,7 @@ async function main() {
       name: "杭黄高铁·一程多站联游票（全程）",
       code: "HH-MULTI-001",
       type: "MULTI_STOP_PASS",
+      groupCode: "HH-MULTI-ALL",
       description:
         "全程5站任选上下车，含千岛湖、黄山两大核心景区门票，3天内有效",
       price: 498,
@@ -219,6 +220,7 @@ async function main() {
       saleStartDate: dayjs().subtract(7, "day").toDate(),
       saleEndDate: dayjs().add(30, "day").toDate(),
       travelDate: dayjs().add(15, "day").toDate(),
+      maxRebookCount: 2,
       refundRuleType: "PARTIAL_REFUND",
       refundRuleDesc:
         "出发前3天全额退款，出发前1-3天扣20%手续费，出发后已核销部分不退",
@@ -238,12 +240,49 @@ async function main() {
   });
   console.log("创建产品1:", product1.name);
 
+  const product1b = await prisma.product.create({
+    data: {
+      routeId: route1.id,
+      name: "杭黄高铁·一程多站联游票（全程）-周末班",
+      code: "HH-MULTI-001-WE",
+      type: "MULTI_STOP_PASS",
+      groupCode: "HH-MULTI-ALL",
+      description:
+        "全程5站任选上下车，含千岛湖、黄山两大核心景区门票，3天内有效",
+      price: 528,
+      originalPrice: 688,
+      totalStock: 300,
+      status: "ON_SALE",
+      saleStartDate: dayjs().subtract(7, "day").toDate(),
+      saleEndDate: dayjs().add(45, "day").toDate(),
+      travelDate: dayjs().add(21, "day").toDate(),
+      maxRebookCount: 2,
+      refundRuleType: "PARTIAL_REFUND",
+      refundRuleDesc:
+        "出发前3天全额退款，出发前1-3天扣20%手续费，出发后已核销部分不退",
+      features: JSON.stringify([
+        "3天有效",
+        "5站任意上下",
+        "含两大5A景区",
+        "周末专享",
+      ]),
+      scenicItems: {
+        create: [
+          { scenicSpotId: scenicSpots1[3].id, quantity: 1 },
+          { scenicSpotId: scenicSpots1[4].id, quantity: 1 },
+        ],
+      },
+    },
+  });
+  console.log("创建产品1b:", product1b.name);
+
   const product2 = await prisma.product.create({
     data: {
       routeId: route1.id,
       name: "杭州千岛湖套票",
       code: "HH-SCENIC-001",
       type: "SCENIC_PACKAGE",
+      groupCode: "HH-QDH-PKG",
       description: "杭州至千岛湖往返高铁票 + 千岛湖景区门票，周末度假优选",
       price: 328,
       originalPrice: 420,
@@ -252,6 +291,7 @@ async function main() {
       saleStartDate: dayjs().subtract(10, "day").toDate(),
       saleEndDate: dayjs().add(20, "day").toDate(),
       travelDate: dayjs().add(7, "day").toDate(),
+      maxRebookCount: 3,
       refundRuleType: "FULL_REFUND",
       refundRuleDesc: "出发前24小时可全额退款",
       features: JSON.stringify([
@@ -306,6 +346,7 @@ async function main() {
       name: "黄山宏村周末游套票",
       code: "HH-SCENIC-002",
       type: "SCENIC_PACKAGE",
+      groupCode: "HH-HS-HC-PKG",
       description:
         "杭州至黄山往返高铁票 + 黄山景区门票 + 宏村门票，含景区接驳车",
       price: 598,
@@ -316,6 +357,7 @@ async function main() {
       saleStartDate: dayjs().subtract(15, "day").toDate(),
       saleEndDate: dayjs().add(10, "day").toDate(),
       travelDate: dayjs().add(5, "day").toDate(),
+      maxRebookCount: 2,
       refundRuleType: "PARTIAL_REFUND",
       refundRuleDesc: "出发前7天全额退，3-7天扣10%，1-3天扣30%",
       features: JSON.stringify([
@@ -578,6 +620,7 @@ async function main() {
       name: "西成高铁·三国文化联游票",
       code: "XC-MULTI-001",
       type: "MULTI_STOP_PASS",
+      groupCode: "XC-SG-MULTI",
       description: "西安-汉中-广元-成都全线联游，含4大三国文化景区，5天内有效",
       price: 698,
       originalPrice: 980,
@@ -587,6 +630,7 @@ async function main() {
       saleStartDate: dayjs().subtract(20, "day").toDate(),
       saleEndDate: dayjs().add(25, "day").toDate(),
       travelDate: dayjs().add(10, "day").toDate(),
+      maxRebookCount: 2,
       refundRuleType: "PARTIAL_REFUND",
       refundRuleDesc: "出发前5天全额退，2-5天扣15%，出发后已核销部分不退",
       features: JSON.stringify(["5天有效", "4大景区", "三国文化", "赠讲解器"]),
@@ -914,6 +958,7 @@ async function main() {
       name: "昆大丽·风花雪月联游票",
       code: "KY-MULTI-001",
       type: "MULTI_STOP_PASS",
+      groupCode: "KY-FHXY-MULTI",
       description: "昆明-大理-丽江全线联游，含5大核心景区，7天内有效，滇西经典",
       price: 888,
       originalPrice: 1280,
@@ -923,6 +968,7 @@ async function main() {
       saleStartDate: dayjs().subtract(45, "day").toDate(),
       saleEndDate: dayjs().add(35, "day").toDate(),
       travelDate: dayjs().add(12, "day").toDate(),
+      maxRebookCount: 2,
       refundRuleType: "PARTIAL_REFUND",
       refundRuleDesc: "出发前7天全额退，3-7天扣20%，1-3天扣40%，已核销景区不退",
       features: JSON.stringify([
@@ -1047,11 +1093,14 @@ async function main() {
 
   console.log("\n=== 播种完成 ===");
   console.log("专线:", 3, "条");
-  console.log("产品:", 13, "款");
+  console.log("产品:", 14, "款");
   console.log(
-    "类型分布: MULTI_STOP_PASS(3), SCENIC_PACKAGE(6), THEME_EXPERIENCE(3)",
+    "类型分布: MULTI_STOP_PASS(4), SCENIC_PACKAGE(6), THEME_EXPERIENCE(3)",
   );
-  console.log("状态分布: ON_SALE(10), OFF_SALE(1), SOLD_OUT(1)");
+  console.log("状态分布: ON_SALE(11), OFF_SALE(1), SOLD_OUT(1)");
+  console.log(
+    "支持改签的产品组: HH-MULTI-ALL(杭黄全程联游), HH-QDH-PKG(千岛湖套票), HH-HS-HC-PKG(黄山宏村套票), XC-SG-MULTI(西成三国联游), KY-FHXY-MULTI(昆大丽风花雪月)",
+  );
 }
 
 main()

@@ -59,12 +59,19 @@ router.get("/:id", async (req: Request, res: Response) => {
     const order = await prisma.order.findUnique({
       where: { id },
       include: {
-        tickets: true,
+        tickets: {
+          include: {
+            product: { select: { id: true, name: true, travelDate: true } },
+          },
+        },
         product: {
           include: {
             route: { select: { id: true, name: true, code: true } },
             scenicItems: { include: { scenicSpot: true } },
           },
+        },
+        rebookRecords: {
+          orderBy: { createdAt: "desc" },
         },
       },
     });
@@ -226,10 +233,12 @@ router.post("/:id/pay", async (req: Request, res: Response) => {
         for (let i = 0; i < item.quantity * order.quantity; i++) {
           ticketsData.push({
             orderId: order.id,
+            productId: order.productId,
             scenicSpotId: item.scenicSpotId,
             scenicSpotName: item.scenicSpot.name,
             ticketCode: generateTicketCode(),
             status: "UNUSED",
+            rebookCount: 0,
           });
         }
       }
@@ -458,12 +467,235 @@ router.post("/:id/refund", async (req: Request, res: Response) => {
   }
 });
 
+router.get(
+  "/tickets/:ticketId/rebook-options",
+  async (req: Request, res: Response) => {
+    try {
+      const ticketId = req.params.ticketId as string;
+      const ticket = await prisma.orderTicket.findUnique({
+        where: { id: ticketId },
+        include: {
+          product: true,
+          order: { select: { productId: true, productType: true } },
+        },
+      });
+      if (!ticket) return fail(res, "票券不存在", 404);
+      if (!ticket.product) return fail(res, "票券未关联产品班期");
+
+      const { product } = ticket;
+      const groupCode = product.groupCode;
+      if (!groupCode) {
+        return fail(res, "该产品未设置同款产品组，不支持改签");
+      }
+
+      const sameGroupProducts = await prisma.product.findMany({
+        where: {
+          groupCode,
+          id: { not: product.id },
+          status: "ON_SALE",
+          saleEndDate: { gte: new Date() },
+          scenicItems: {
+            some: { scenicSpotId: ticket.scenicSpotId },
+          },
+        },
+        include: {
+          route: { select: { id: true, name: true, code: true } },
+          scenicItems: { include: { scenicSpot: true } },
+        },
+        orderBy: { travelDate: "asc" },
+      });
+
+      const options = sameGroupProducts.map((p) => ({
+        ...p,
+        availableStock: p.totalStock - p.soldCount - p.lockCount,
+      }));
+
+      success(res, {
+        currentProduct: {
+          id: product.id,
+          name: product.name,
+          travelDate: product.travelDate,
+        },
+        maxRebookCount: product.maxRebookCount,
+        currentRebookCount: ticket.rebookCount,
+        canRebook:
+          ticket.status === "UNUSED" &&
+          ticket.rebookCount < product.maxRebookCount,
+        options,
+      });
+    } catch (e: any) {
+      fail(res, e.message);
+    }
+  },
+);
+
+router.post(
+  "/tickets/:ticketId/rebook",
+  async (req: Request, res: Response) => {
+    try {
+      const ticketId = req.params.ticketId as string;
+      const { newProductId, reason, operator } = req.body;
+
+      if (!newProductId) return fail(res, "缺少目标班期参数 newProductId");
+
+      const ticket = await prisma.orderTicket.findUnique({
+        where: { id: ticketId },
+        include: {
+          product: true,
+          order: { select: { id: true, status: true, productId: true } },
+        },
+      });
+      if (!ticket) return fail(res, "票券不存在", 404);
+      if (!ticket.product) return fail(res, "原票券未关联产品班期");
+
+      if (ticket.status !== "UNUSED") {
+        return fail(
+          res,
+          ticket.status === "USED"
+            ? "已核销的区段不可改签"
+            : "该票券状态不允许改签",
+        );
+      }
+
+      if (ticket.rebookCount >= ticket.product.maxRebookCount) {
+        return fail(
+          res,
+          `已达到最大改签次数（${ticket.product.maxRebookCount}次）`,
+        );
+      }
+
+      if (ticket.product.id === newProductId) {
+        return fail(res, "目标班期与原班期相同");
+      }
+
+      const newProduct = await prisma.product.findUnique({
+        where: { id: newProductId },
+        include: {
+          scenicItems: true,
+        },
+      });
+      if (!newProduct) return fail(res, "目标班期产品不存在", 404);
+
+      if (newProduct.status !== "ON_SALE") {
+        return fail(res, "目标班期未上架");
+      }
+
+      const now = new Date();
+      if (newProduct.saleStartDate && newProduct.saleStartDate > now) {
+        return fail(res, "目标班期售卖尚未开始");
+      }
+      if (newProduct.saleEndDate && newProduct.saleEndDate < now) {
+        return fail(res, "目标班期售卖已结束");
+      }
+
+      if (
+        ticket.product.groupCode &&
+        newProduct.groupCode !== ticket.product.groupCode
+      ) {
+        return fail(res, "目标班期不属于同款产品组");
+      }
+
+      const hasScenicSpot = newProduct.scenicItems.some(
+        (item: any) => item.scenicSpotId === ticket.scenicSpotId,
+      );
+      if (!hasScenicSpot) {
+        return fail(res, "目标班期不包含该区段景区");
+      }
+
+      const availableStock =
+        newProduct.totalStock - newProduct.soldCount - newProduct.lockCount;
+      if (availableStock < 1) {
+        return fail(res, "目标班期库存不足");
+      }
+
+      const oldProduct = ticket.product;
+      const result = await prisma.$transaction(async (tx) => {
+        const updatedOld = await tx.product.update({
+          where: { id: oldProduct.id },
+          data: { soldCount: { decrement: 1 } },
+        });
+
+        const oldAvailable =
+          updatedOld.totalStock - updatedOld.soldCount - updatedOld.lockCount;
+        if (
+          updatedOld.status === "SOLD_OUT" &&
+          oldAvailable > 0 &&
+          updatedOld.saleEndDate &&
+          updatedOld.saleEndDate > now
+        ) {
+          await tx.product.update({
+            where: { id: oldProduct.id },
+            data: { status: "ON_SALE" },
+          });
+        }
+
+        const updatedNew = await tx.product.update({
+          where: { id: newProduct.id },
+          data: { soldCount: { increment: 1 } },
+        });
+
+        const newAvailable =
+          updatedNew.totalStock - updatedNew.soldCount - updatedNew.lockCount;
+        if (newAvailable <= 0) {
+          await tx.product.update({
+            where: { id: newProduct.id },
+            data: { status: "SOLD_OUT" },
+          });
+        }
+
+        const updatedTicket = await tx.orderTicket.update({
+          where: { id: ticket.id },
+          data: {
+            productId: newProduct.id,
+            rebookCount: { increment: 1 },
+          },
+          include: {
+            product: { select: { id: true, name: true, travelDate: true } },
+          },
+        });
+
+        const rebookRecord = await tx.rebookRecord.create({
+          data: {
+            orderId: ticket.orderId,
+            orderTicketId: ticket.id,
+            fromProductId: oldProduct.id,
+            toProductId: newProduct.id,
+            fromProductName: oldProduct.name,
+            toProductName: newProduct.name,
+            fromTravelDate: oldProduct.travelDate,
+            toTravelDate: newProduct.travelDate,
+            scenicSpotId: ticket.scenicSpotId,
+            scenicSpotName: ticket.scenicSpotName,
+            rebookSequence: ticket.rebookCount + 1,
+            reason: reason || null,
+            operator: operator || null,
+          },
+        });
+
+        return { ticket: updatedTicket, rebookRecord };
+      });
+
+      success(res, result);
+    } catch (e: any) {
+      fail(res, e.message);
+    }
+  },
+);
+
 router.get("/by-order-no/:orderNo", async (req: Request, res: Response) => {
   try {
     const orderNo = req.params.orderNo as string;
     const order = await prisma.order.findUnique({
       where: { orderNo },
-      include: { tickets: true, product: true },
+      include: {
+        tickets: {
+          include: {
+            product: { select: { id: true, name: true, travelDate: true } },
+          },
+        },
+        product: true,
+        rebookRecords: { orderBy: { createdAt: "desc" } },
+      },
     });
     if (!order) return fail(res, "订单不存在", 404);
     success(res, order);

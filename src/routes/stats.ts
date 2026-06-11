@@ -21,6 +21,7 @@ router.get("/overview", async (req: Request, res: Response) => {
       refundedOrders,
       totalProducts,
       onSaleProducts,
+      totalRebookRecords,
     ] = await Promise.all([
       prisma.order.count({ where }),
       prisma.order.aggregate({
@@ -35,15 +36,22 @@ router.get("/overview", async (req: Request, res: Response) => {
       }),
       prisma.product.count(),
       prisma.product.count({ where: { status: "ON_SALE" } }),
+      prisma.rebookRecord.count({
+        where: where.createdAt ? { createdAt: where.createdAt } : undefined,
+      }),
     ]);
 
     const refundRate = paidOrders > 0 ? (refundedOrders / paidOrders) * 100 : 0;
+    const rebookRate =
+      paidOrders > 0 ? (totalRebookRecords / paidOrders) * 100 : 0;
 
     success(res, {
       totalOrders,
       paidOrders,
       refundedOrders,
       refundRate: Number(refundRate.toFixed(2)),
+      totalRebookRecords,
+      rebookRate: Number(rebookRate.toFixed(2)),
       totalRevenue: totalRevenue._sum.totalAmount || 0,
       totalProducts,
       onSaleProducts,
@@ -82,6 +90,15 @@ router.get("/products", async (req: Request, res: Response) => {
       include: { tickets: true },
     });
 
+    const rebookRecords = await prisma.rebookRecord.findMany({
+      where: {
+        OR: [
+          { fromProductId: { in: productIds } },
+          { toProductId: { in: productIds } },
+        ],
+      },
+    });
+
     const statsMap = new Map();
 
     for (const product of products) {
@@ -98,6 +115,7 @@ router.get("/products", async (req: Request, res: Response) => {
 
       const allTickets = productOrders.flatMap((o) => o.tickets);
       const usedTickets = allTickets.filter((t) => t.status === "USED");
+      const rebookedTickets = allTickets.filter((t) => t.rebookCount > 0);
       const totalTickets = allTickets.filter(
         (t) => t.status !== "REFUNDED",
       ).length;
@@ -107,6 +125,13 @@ router.get("/products", async (req: Request, res: Response) => {
         (sum, o) => sum + (o.refundAmount || 0),
         0,
       );
+
+      const rebookedOut = rebookRecords.filter(
+        (r) => r.fromProductId === product.id,
+      ).length;
+      const rebookedIn = rebookRecords.filter(
+        (r) => r.toProductId === product.id,
+      ).length;
 
       const salesRate =
         product.totalStock > 0
@@ -118,6 +143,8 @@ router.get("/products", async (req: Request, res: Response) => {
           : 0;
       const useRate =
         totalTickets > 0 ? (usedTickets.length / totalTickets) * 100 : 0;
+      const rebookRate =
+        totalTickets > 0 ? (rebookedTickets.length / totalTickets) * 100 : 0;
 
       statsMap.set(product.id, {
         productId: product.id,
@@ -131,6 +158,10 @@ router.get("/products", async (req: Request, res: Response) => {
         paidOrders: paidOrders.length,
         refundedOrders: refundedOrders.length,
         refundRate: Number(refundRate.toFixed(2)),
+        rebookedTickets: rebookedTickets.length,
+        rebookedOut,
+        rebookedIn,
+        rebookRate: Number(rebookRate.toFixed(2)),
         salesAmount: Number(salesAmount.toFixed(2)),
         refundAmount: Number(refundAmount.toFixed(2)),
         totalTickets,
@@ -243,8 +274,27 @@ router.get("/routes", async (req: Request, res: Response) => {
       include: { tickets: true, product: true },
     });
 
+    const routeProductIds = new Map<string, string[]>();
+    for (const route of routes) {
+      routeProductIds.set(
+        route.id,
+        route.products.map((p) => p.id),
+      );
+    }
+
+    const allRouteProductIds = Array.from(routeProductIds.values()).flat();
+    const rebookRecords = await prisma.rebookRecord.findMany({
+      where: {
+        OR: [
+          { fromProductId: { in: allRouteProductIds } },
+          { toProductId: { in: allRouteProductIds } },
+        ],
+      },
+    });
+
     const result = routes.map((route) => {
       const routeProducts = route.products;
+      const rpIds = routeProductIds.get(route.id) || [];
       const routeOrders = orders.filter((o) =>
         routeProducts.some((p) => p.id === o.productId),
       );
@@ -273,8 +323,13 @@ router.get("/routes", async (req: Request, res: Response) => {
 
       const allTickets = routeOrders.flatMap((o) => o.tickets);
       const usedTickets = allTickets.filter((t) => t.status === "USED");
+      const rebookedTickets = allTickets.filter((t) => t.rebookCount > 0);
       const validTickets = allTickets.filter(
         (t) => t.status !== "REFUNDED",
+      ).length;
+
+      const routeRebooked = rebookRecords.filter(
+        (r) => rpIds.includes(r.fromProductId) || rpIds.includes(r.toProductId),
       ).length;
 
       return {
@@ -296,6 +351,8 @@ router.get("/routes", async (req: Request, res: Response) => {
                 ((refundedOrders.length / paidOrders.length) * 100).toFixed(2),
               )
             : 0,
+        rebookedCount: routeRebooked,
+        rebookedTickets: rebookedTickets.length,
         totalRevenue: Number(totalRevenue.toFixed(2)),
         totalRefund: Number(totalRefund.toFixed(2)),
         useRate:
@@ -338,10 +395,15 @@ router.get("/sales-trend", async (req: Request, res: Response) => {
     endDate.setHours(23, 59, 59, 999);
     where.createdAt = { gte: startDate, lte: endDate };
 
-    const orders = await prisma.order.findMany({
-      where,
-      include: { product: true },
-    });
+    const [orders, rebookRecords] = await Promise.all([
+      prisma.order.findMany({
+        where,
+        include: { product: true },
+      }),
+      prisma.rebookRecord.findMany({
+        where: where.createdAt ? { createdAt: where.createdAt } : undefined,
+      }),
+    ]);
 
     const dailyStats = dates.map((date) => {
       const dayOrders = orders.filter(
@@ -352,12 +414,16 @@ router.get("/sales-trend", async (req: Request, res: Response) => {
       const refundCount = dayOrders.filter(
         (o) => o.status === "REFUNDED" || o.status === "PARTIAL_REFUNDED",
       ).length;
+      const rebookCount = rebookRecords.filter(
+        (r) => r.createdAt.toISOString().split("T")[0] === date,
+      ).length;
 
       return {
         date,
         orderCount,
         revenue: Number(revenue.toFixed(2)),
         refundCount,
+        rebookCount,
       };
     });
 
