@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import prisma from "../prisma";
 import { success, fail } from "../utils/response";
+import { cancelPendingOrdersForProduct } from "../services/orderService";
 import dayjs from "dayjs";
 
 const router = Router();
@@ -248,12 +249,23 @@ router.post("/:id/off-sale", async (req: Request, res: Response) => {
     const id = req.params.id as string;
     const product = await prisma.product.findUnique({ where: { id } });
     if (!product) return fail(res, "产品不存在");
+    if (product.status === "OFF_SALE") return fail(res, "产品已下架");
 
-    const updated = await prisma.product.update({
-      where: { id },
-      data: { status: "OFF_SALE" },
+    const result = await prisma.$transaction(async (tx) => {
+      const cancelledCount = await cancelPendingOrdersForProduct(tx, id);
+
+      const updated = await tx.product.update({
+        where: { id },
+        data: { status: "OFF_SALE" },
+      });
+
+      return { updated, cancelledCount };
     });
-    success(res, updated);
+
+    success(res, {
+      ...result.updated,
+      cancelledPendingOrders: result.cancelledCount,
+    });
   } catch (e: any) {
     fail(res, e.message);
   }

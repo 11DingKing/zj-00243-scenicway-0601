@@ -1,5 +1,6 @@
 import cron from "node-cron";
 import prisma from "./prisma";
+import { cancelPendingOrdersForProduct } from "./services/orderService";
 
 export function startCronJobs() {
   cron.schedule("* * * * *", async () => {
@@ -31,17 +32,39 @@ async function handleExpiredProducts() {
         lt: now,
       },
     },
+    select: { id: true, name: true },
   });
 
-  if (expiredProducts.length > 0) {
-    await prisma.product.updateMany({
-      where: {
-        id: { in: expiredProducts.map((p) => p.id) },
-      },
-      data: { status: "OFF_SALE" },
-    });
-    console.log(`[Cron] 已自动下架 ${expiredProducts.length} 款过期产品`);
+  if (expiredProducts.length === 0) return;
+
+  let totalCancelledOrders = 0;
+  for (const product of expiredProducts) {
+    try {
+      const result = await prisma.$transaction(async (tx) => {
+        const cancelledCount = await cancelPendingOrdersForProduct(
+          tx,
+          product.id,
+        );
+
+        await tx.product.update({
+          where: { id: product.id },
+          data: { status: "OFF_SALE" },
+        });
+
+        return cancelledCount;
+      });
+      totalCancelledOrders += result;
+    } catch (e) {
+      console.error(
+        `[Cron] 处理过期产品 ${product.name} (${product.id}) 失败:`,
+        e,
+      );
+    }
   }
+
+  console.log(
+    `[Cron] 已自动下架 ${expiredProducts.length} 款过期产品，取消 ${totalCancelledOrders} 笔待支付订单`,
+  );
 }
 
 async function releaseExpiredStockLocks() {

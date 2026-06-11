@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import prisma from "../prisma";
 import { success, fail } from "../utils/response";
 import { generateOrderNo, generateTicketCode } from "../utils/generator";
+import { checkProductPayable } from "../services/orderService";
 import dayjs from "dayjs";
 
 const router = Router();
@@ -199,6 +200,11 @@ router.post("/:id/pay", async (req: Request, res: Response) => {
     if (!order) return fail(res, "订单不存在");
     if (order.status !== "PENDING_PAYMENT")
       return fail(res, "订单状态不允许支付");
+
+    const payableCheck = checkProductPayable(order.product);
+    if (!payableCheck.valid) {
+      return fail(res, payableCheck.reason || "产品不可支付");
+    }
 
     const stockLock = await prisma.stockLock.findFirst({
       where: { orderId: order.id },
