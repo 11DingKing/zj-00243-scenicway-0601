@@ -401,7 +401,7 @@ router.post("/:id/refund", async (req: Request, res: Response) => {
       await tx.order.update({
         where: { id: order.id },
         data: {
-          status: "REFUNDED",
+          status: hasUsed ? "PARTIAL_REFUNDED" : "REFUNDED",
           refundedAt: new Date(),
           refundAmount,
         },
@@ -414,10 +414,14 @@ router.post("/:id/refund", async (req: Request, res: Response) => {
         });
       }
 
-      await tx.product.update({
-        where: { id: order.productId },
-        data: { soldCount: { decrement: order.quantity } },
-      });
+      // 仅全额退款（无已核销票）才把整单份额退回库存；
+      // 部分退款时该份已被消费，不能重新计入可售
+      if (!hasUsed) {
+        await tx.product.update({
+          where: { id: order.productId },
+          data: { soldCount: { decrement: order.quantity } },
+        });
+      }
 
       const product = await tx.product.findUnique({
         where: { id: order.productId },
