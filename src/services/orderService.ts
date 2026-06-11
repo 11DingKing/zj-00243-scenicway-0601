@@ -1,4 +1,5 @@
 import prisma from "../prisma";
+import { releaseLock } from "./inventoryService";
 
 export async function cancelPendingOrdersForProduct(
   tx: any,
@@ -14,7 +15,9 @@ export async function cancelPendingOrdersForProduct(
 
   if (pendingOrders.length === 0) return 0;
 
-  const orderIds = pendingOrders.map((o: { id: string; quantity: number }) => o.id);
+  const orderIds = pendingOrders.map(
+    (o: { id: string; quantity: number }) => o.id,
+  );
 
   await tx.order.updateMany({
     where: { id: { in: orderIds } },
@@ -26,10 +29,7 @@ export async function cancelPendingOrdersForProduct(
     0,
   );
 
-  await tx.product.update({
-    where: { id: productId },
-    data: { lockCount: { decrement: totalQuantity } },
-  });
+  await releaseLock(tx, productId, totalQuantity);
 
   await tx.stockLock.deleteMany({
     where: { orderId: { in: orderIds } },

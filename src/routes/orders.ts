@@ -3,6 +3,14 @@ import prisma from "../prisma";
 import { success, fail } from "../utils/response";
 import { generateOrderNo, generateTicketCode } from "../utils/generator";
 import { checkProductPayable } from "../services/orderService";
+import {
+  lockStock,
+  confirmStock,
+  releaseLock,
+  releaseSold,
+  rebookStock,
+  computeAvailable,
+} from "../services/inventoryService";
 import dayjs from "dayjs";
 
 const router = Router();
@@ -131,16 +139,7 @@ router.post("/", async (req: Request, res: Response) => {
     const totalAmount = product.price * qty;
 
     const result = await prisma.$transaction(async (tx) => {
-      const updated = await tx.product.update({
-        where: { id: productId },
-        data: { lockCount: { increment: qty } },
-      });
-
-      const newAvailable =
-        updated.totalStock - updated.soldCount - updated.lockCount;
-      if (newAvailable < 0) {
-        throw new Error("库存不足");
-      }
+      await lockStock(tx, productId, qty);
 
       const order = await tx.order.create({
         data: {
@@ -167,13 +166,6 @@ router.post("/", async (req: Request, res: Response) => {
           expiresAt: dayjs().add(LOCK_DURATION_MINUTES, "minute").toDate(),
         },
       });
-
-      if (updated.totalStock - updated.soldCount - updated.lockCount <= 0) {
-        await tx.product.update({
-          where: { id: productId },
-          data: { status: "SOLD_OUT" },
-        });
-      }
 
       return order;
     });
@@ -222,13 +214,7 @@ router.post("/:id/pay", async (req: Request, res: Response) => {
         },
       });
 
-      await tx.product.update({
-        where: { id: order.productId },
-        data: {
-          soldCount: { increment: order.quantity },
-          lockCount: { decrement: order.quantity },
-        },
-      });
+      await confirmStock(tx, order.productId, order.quantity);
 
       if (stockLock) {
         await tx.stockLock.delete({ where: { id: stockLock.id } });
@@ -284,37 +270,13 @@ router.post("/:id/cancel", async (req: Request, res: Response) => {
         data: { status: "CANCELLED" },
       });
 
-      await tx.product.update({
-        where: { id: order.productId },
-        data: { lockCount: { decrement: order.quantity } },
-      });
+      await releaseLock(tx, order.productId, order.quantity);
 
       const lock = await tx.stockLock.findFirst({
         where: { orderId: order.id },
       });
       if (lock) {
         await tx.stockLock.delete({ where: { id: lock.id } });
-      }
-
-      const product = await tx.product.findUnique({
-        where: { id: order.productId },
-      });
-      if (product && product.status === "SOLD_OUT") {
-        const available =
-          product.totalStock -
-          product.soldCount -
-          product.lockCount +
-          order.quantity;
-        if (
-          available > 0 &&
-          product.saleEndDate &&
-          product.saleEndDate > new Date()
-        ) {
-          await tx.product.update({
-            where: { id: order.productId },
-            data: { status: "ON_SALE" },
-          });
-        }
       }
     });
 
@@ -429,31 +391,8 @@ router.post("/:id/refund", async (req: Request, res: Response) => {
         });
       }
 
-      // 仅全额退款（无已核销票）才把整单份额退回库存；
-      // 部分退款时该份已被消费，不能重新计入可售
       if (!hasUsed) {
-        await tx.product.update({
-          where: { id: order.productId },
-          data: { soldCount: { decrement: order.quantity } },
-        });
-      }
-
-      const product = await tx.product.findUnique({
-        where: { id: order.productId },
-      });
-      if (product && product.status === "SOLD_OUT") {
-        const available =
-          product.totalStock - product.soldCount - product.lockCount;
-        if (
-          available > 0 &&
-          product.saleEndDate &&
-          product.saleEndDate > new Date()
-        ) {
-          await tx.product.update({
-            where: { id: order.productId },
-            data: { status: "ON_SALE" },
-          });
-        }
+        await releaseSold(tx, order.productId, order.quantity);
       }
 
       return tx.order.findUnique({
@@ -616,38 +555,7 @@ router.post(
 
       const oldProduct = ticket.product;
       const result = await prisma.$transaction(async (tx) => {
-        const updatedOld = await tx.product.update({
-          where: { id: oldProduct.id },
-          data: { soldCount: { decrement: 1 } },
-        });
-
-        const oldAvailable =
-          updatedOld.totalStock - updatedOld.soldCount - updatedOld.lockCount;
-        if (
-          updatedOld.status === "SOLD_OUT" &&
-          oldAvailable > 0 &&
-          updatedOld.saleEndDate &&
-          updatedOld.saleEndDate > now
-        ) {
-          await tx.product.update({
-            where: { id: oldProduct.id },
-            data: { status: "ON_SALE" },
-          });
-        }
-
-        const updatedNew = await tx.product.update({
-          where: { id: newProduct.id },
-          data: { soldCount: { increment: 1 } },
-        });
-
-        const newAvailable =
-          updatedNew.totalStock - updatedNew.soldCount - updatedNew.lockCount;
-        if (newAvailable <= 0) {
-          await tx.product.update({
-            where: { id: newProduct.id },
-            data: { status: "SOLD_OUT" },
-          });
-        }
+        await rebookStock(tx, oldProduct.id, newProduct.id, 1);
 
         const updatedTicket = await tx.orderTicket.update({
           where: { id: ticket.id },

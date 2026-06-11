@@ -1,6 +1,7 @@
 import cron from "node-cron";
 import prisma from "./prisma";
 import { cancelPendingOrdersForProduct } from "./services/orderService";
+import { releaseLock } from "./services/inventoryService";
 
 export function startCronJobs() {
   cron.schedule("* * * * *", async () => {
@@ -79,32 +80,12 @@ async function releaseExpiredStockLocks() {
 
   await prisma.$transaction(async (tx) => {
     for (const lock of expiredLocks) {
-      await tx.product.update({
-        where: { id: lock.productId },
-        data: { lockCount: { decrement: lock.quantity } },
-      });
+      await releaseLock(tx, lock.productId, lock.quantity);
 
       await tx.order.updateMany({
         where: { id: lock.orderId, status: "PENDING_PAYMENT" },
         data: { status: "CANCELLED" },
       });
-
-      const product = await tx.product.findUnique({
-        where: { id: lock.productId },
-      });
-      if (product && product.status === "SOLD_OUT") {
-        const available =
-          product.totalStock -
-          product.soldCount -
-          product.lockCount +
-          lock.quantity;
-        if (available > 0 && product.saleEndDate && product.saleEndDate > now) {
-          await tx.product.update({
-            where: { id: lock.productId },
-            data: { status: "ON_SALE" },
-          });
-        }
-      }
     }
 
     await tx.stockLock.deleteMany({
